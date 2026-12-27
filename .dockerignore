@@ -1,0 +1,17 @@
+.git
+.gitignore
+browser_profile
+shots
+probe
+__pycache__
+*.pyc
+*.log
+*.err
+.env
+*.env
+Dockerfile
+.dockerignore
+fly.toml
+README.md
+STATE.md
+test_ui.py

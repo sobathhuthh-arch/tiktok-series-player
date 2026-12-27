@@ -1,6 +1,10 @@
 # logged-in browser profile: contains TikTok session cookies - never commit
 browser_profile/
 
+# environment / secrets - never commit
+.env
+*.env
+
 # runtime artefacts
 shots/
 __pycache__/

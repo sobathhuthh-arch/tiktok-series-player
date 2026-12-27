@@ -16,6 +16,7 @@ created it.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import queue
 import re
@@ -27,7 +28,8 @@ from concurrent.futures import Future
 import requests
 
 ROOT = pathlib.Path(__file__).resolve().parent
-PROFILE_DIR = ROOT / "browser_profile"
+# Local: ./browser_profile. Hosted: point this at the volume, e.g. /data/browser_profile.
+PROFILE_DIR = pathlib.Path(os.environ.get("BROWSER_PROFILE_DIR") or (ROOT / "browser_profile"))
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36")
@@ -39,6 +41,50 @@ BASE_PARAMS = {"aid": "1988", "language": "en", "region": "US", "storeRegion": "
 PLAY_TTL = 25 * 60          # seconds a resolved media URL stays fresh
 EPISODE_PAGE_SIZE = 42
 
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+# No screen (container / hosted Linux without X): run Chromium headless.
+# On Windows and desktop Linux the headed window stays, so the user can log in.
+HEADLESS = _env_flag("HEADLESS") or (os.name == "posix" and not os.environ.get("DISPLAY"))
+
+
+def parse_cookie_env(raw: str) -> list[dict]:
+    """Read TIKTOK_COOKIES for hosted login.
+
+    Accepts a Cookie header string ('a=b; c=d') or a JSON list of Playwright cookies.
+    """
+    raw = (raw or "").strip()
+    if raw.lower().startswith("cookie:"):
+        raw = raw.split(":", 1)[1].strip()
+    if not raw:
+        return []
+    if raw.startswith("["):
+        try:
+            items = json.loads(raw)
+        except Exception:
+            return []
+        out = []
+        for it in items:
+            if isinstance(it, dict) and it.get("name"):
+                out.append({
+                    "name": str(it["name"]), "value": str(it.get("value", "")),
+                    "domain": it.get("domain") or ".tiktok.com",
+                    "path": it.get("path") or "/",
+                })
+        return out
+    out = []
+    for part in raw.split(";"):
+        if "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name, value = name.strip(), value.strip()
+        if name:
+            out.append({"name": name, "value": value, "domain": ".tiktok.com", "path": "/"})
+    return out
+
 REHYDRATION_RE = re.compile(
     r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">(.*?)</script>',
     re.S)
@@ -47,6 +93,13 @@ URL_RE = re.compile(r"https?://[^\s\"'<>]+")
 
 class ResolveError(RuntimeError):
     pass
+
+
+class HostedModeError(ResolveError):
+    """Raised when a browser-window login is asked for on a headless (hosted) server."""
+
+
+HOSTED_LOGIN_ERROR = "hosted mode: no window to log into; set TIKTOK_COOKIES"
 
 
 def _is_closed_error(exc: BaseException) -> bool:
@@ -175,18 +228,29 @@ class BrowserService:
 
     # ---- plumbing ---------------------------------------------------------
     def _launch(self) -> None:
+        PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+        args = [
+            "--autoplay-policy=no-user-gesture-required",
+            "--mute-audio",
+            "--disable-blink-features=AutomationControlled",
+            "--disable-dev-shm-usage",
+        ]
+        if HEADLESS or (hasattr(os, "geteuid") and os.geteuid() == 0):
+            args.append("--no-sandbox")
         self._ctx = self._pw.chromium.launch_persistent_context(
             str(PROFILE_DIR),
-            headless=False,
+            headless=HEADLESS,
             locale="en-US",
             viewport={"width": 1280, "height": 900},
             user_agent=UA,
-            args=[
-                "--autoplay-policy=no-user-gesture-required",
-                "--mute-audio",
-                "--disable-blink-features=AutomationControlled",
-            ],
+            args=args,
         )
+        injected = parse_cookie_env(os.environ.get("TIKTOK_COOKIES", ""))
+        if injected:
+            try:
+                self._ctx.add_cookies(injected)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[resolver] could not set TIKTOK_COOKIES: {exc}", flush=True)
         self._page = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
         self._page.set_default_timeout(45000)
 
@@ -277,12 +341,23 @@ class BrowserService:
 
     # ---- public API (runs on the browser thread) --------------------------
     def status(self) -> dict:
-        cookies = {c["name"]: c for c in self._ctx.cookies()}
+        now = time.time()
+        cookies = {}
+        for c in self._ctx.cookies():
+            exp = c.get("expires", -1)
+            if exp and exp > 0 and exp < now:
+                continue  # expired cookie does not count as logged in
+            if not (c.get("value") or ""):
+                continue
+            cookies[c["name"]] = c
         logged = "sessionid" in cookies or "sid_tt" in cookies
-        return {"loggedIn": bool(logged), "url": self._page.url, "cookies": len(cookies)}
+        return {"loggedIn": bool(logged), "url": self._page.url, "cookies": len(cookies),
+                "interactive": not HEADLESS}
 
     def open_login(self) -> dict:
-        self._goto("https://www.tiktok.com/login", wait_s=2.0)
+        if HEADLESS:
+            raise HostedModeError(HOSTED_LOGIN_ERROR)
+        self._goto("https://www.tiktok.com/login", wait_s=2.0, tolerate=True)
         try:
             self._page.bring_to_front()
         except Exception:
@@ -348,21 +423,46 @@ class BrowserService:
         except Exception:
             return {"raw": raw[:500]}
 
-    def proxy(self, url: str, range_header: str = "") -> dict:
-        """Fetch a media url with the browser's cookies (the CDN 403s anonymous requests)."""
-        headers = {
-            "Referer": "https://www.tiktok.com/",
-            "Origin": "https://www.tiktok.com",
-            "Accept": "*/*",
-        }
-        if range_header:
-            headers["Range"] = range_header
-        r = self._ctx.request.get(url, headers=headers, timeout=120000)
-        try:
-            body = r.body()
-        except Exception:
-            body = b""
-        return {"status": r.status, "headers": dict(r.headers), "body": body}
+    def cookie_header_for(self, url: str) -> str:
+        """Cookie header string with the context cookies that apply to this url's host.
+
+        The media CDN 403s anonymous requests, so /media sends these cookies with the
+        request. The server then streams the body with `requests`, not through Playwright."""
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        now = time.time()
+        parts: list[str] = []
+        for c in self._ctx.cookies():
+            exp = c.get("expires", -1)
+            if exp and exp > 0 and exp < now:
+                continue
+            value = c.get("value") or ""
+            if not value:
+                continue
+            dom = (c.get("domain") or "").lstrip(".").lower()
+            if dom and not (host == dom or host.endswith("." + dom)):
+                continue
+            parts.append(f"{c['name']}={value}")
+        return "; ".join(parts)
+
+    def all_cookie_header(self) -> str:
+        """All live tiktok.com cookies as one Cookie header string (for TIKTOK_COOKIES)."""
+        now = time.time()
+        parts: list[str] = []
+        seen: set[str] = set()
+        for c in self._ctx.cookies():
+            dom = (c.get("domain") or "").lstrip(".").lower()
+            if not (dom == "tiktok.com" or dom.endswith(".tiktok.com")):
+                continue
+            exp = c.get("expires", -1)
+            if exp and exp > 0 and exp < now:
+                continue
+            value = c.get("value") or ""
+            name = c.get("name") or ""
+            if not name or not value or name in seen:
+                continue
+            seen.add(name)
+            parts.append(f"{name}={value}")
+        return "; ".join(parts)
 
     def resolve(self, url: str) -> dict:
         """Load the episode page and read the drama block out of the SSR payload."""
@@ -430,10 +530,19 @@ class BrowserService:
             cached["cached"] = True
             return cached
 
-        status = self._goto(f"https://www.tiktok.com/@{handle}/video/{item_id}", wait_s=7.0,
-                            tolerate=True)
-        vd = self._ssr()
-        item = (((vd.get("itemInfo") or {}).get("itemStruct")) or {})
+        page_url = f"https://www.tiktok.com/@{handle}/video/{item_id}"
+        status = 0
+        item: dict = {}
+        # TikTok WAF can answer 403 on the video page for a few minutes. Try once more
+        # after 2 seconds inside the server before giving up with the message.
+        for attempt in (1, 2):
+            status = self._goto(page_url, wait_s=7.0 if attempt == 1 else 4.0, tolerate=True)
+            vd = self._ssr()
+            item = (((vd.get("itemInfo") or {}).get("itemStruct")) or {})
+            if item:
+                break
+            if attempt == 1:
+                time.sleep(2.0)
         if not item:
             raise ResolveError(
                 f"video page answered http {status} with no item data "
@@ -451,8 +560,8 @@ class BrowserService:
 
         if not candidates:
             raise ResolveError(
-                "no media url - TikTok withheld it. Log in inside the browser window "
-                "(Login button on the player page) and retry.")
+                "no media url - TikTok withheld it. Log in (login button on a local server, "
+                "or TIKTOK_COOKIES on a hosted server) and retry.")
 
         rec = {
             "itemId": item_id,
