@@ -1,0 +1,12 @@
+# logged-in browser profile: contains TikTok session cookies - never commit
+browser_profile/
+
+# runtime artefacts
+shots/
+__pycache__/
+*.pyc
+*.log
+*.err
+
+# dev scratch: the request dumps / js chunks that mapped TikTok's drama API
+probe/
