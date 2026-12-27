@@ -1,0 +1,863 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TikTok Series Player</title>
+<style>
+  :root{
+    --bg:#0b0c10; --panel:#14161c; --panel2:#1b1e26; --line:#262a34;
+    --txt:#e8eaf0; --dim:#8b93a5; --accent:#25f4ee; --accent2:#fe2c55;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--txt);
+    font:14px/1.45 "Segoe UI", system-ui, -apple-system, sans-serif;
+    display:flex; flex-direction:column;
+  }
+  header{
+    display:flex; gap:10px; align-items:center; padding:10px 14px;
+    background:var(--panel); border-bottom:1px solid var(--line);
+  }
+  header .brand{font-weight:700; letter-spacing:.4px; white-space:nowrap}
+  header .brand span{color:var(--accent)}
+  header input{
+    flex:1; min-width:180px; padding:9px 12px; border-radius:8px;
+    border:1px solid var(--line); background:var(--panel2); color:var(--txt); outline:none;
+  }
+  header input:focus{border-color:var(--accent)}
+  button{
+    padding:9px 14px; border-radius:8px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--txt); cursor:pointer; font:inherit;
+  }
+  button:hover{border-color:var(--accent); color:var(--accent)}
+  button.primary{background:var(--accent); color:#051014; border-color:var(--accent); font-weight:700}
+  button:disabled{opacity:.45; cursor:default}
+  .pill{padding:5px 10px; border-radius:99px; font-size:12px; border:1px solid var(--line); white-space:nowrap}
+  .pill.ok{color:#7ef0c2; border-color:#1f6b52}
+  .pill.bad{color:#ff9aa8; border-color:#7a2333}
+  main{flex:1; display:grid; grid-template-columns:minmax(0,1fr) 340px; min-height:0}
+  @media (max-width: 900px){ main{grid-template-columns:1fr; grid-template-rows:minmax(0,1fr) 40vh} }
+  .stage{display:flex; flex-direction:column; min-height:0; background:#000}
+  .videowrap{
+    position:relative; flex:1; min-height:0; overflow:hidden;
+    display:flex; align-items:center; justify-content:center;
+    background:#000;
+  }
+  .videowrap.idle{cursor:none}
+  .videowrap.idle .controls{opacity:0; pointer-events:none}
+  video{width:100%; height:100%; object-fit:contain; background:#000; display:block}
+  .overlay{
+    position:absolute; inset:0; z-index:4; display:flex; align-items:center; justify-content:center;
+    background:rgba(0,0,0,.62); text-align:center; padding:20px; font-size:15px; color:var(--dim);
+  }
+  .overlay.hidden{display:none}
+  .overlay b{color:var(--txt)}
+  .spinner{
+    width:26px; height:26px; border-radius:50%; margin:0 auto 12px;
+    border:3px solid #2a2f3a; border-top-color:var(--accent); animation:spin .8s linear infinite;
+  }
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .vspin{position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); z-index:2; pointer-events:none}
+  .vspin.hidden{display:none}
+  .flash{
+    position:absolute; inset:0; z-index:2; display:flex; align-items:center; justify-content:center;
+    pointer-events:none; opacity:0; transition:opacity .3s;
+  }
+  .flash.show{opacity:1; transition:none}
+  .flash svg{width:64px; height:64px; fill:#fff; filter:drop-shadow(0 2px 8px rgba(0,0,0,.6))}
+  .flash .ftxt{
+    font-size:26px; font-weight:700; color:#fff; background:rgba(0,0,0,.6);
+    padding:8px 16px; border-radius:10px;
+  }
+
+  /* ---- player controls ---- */
+  .controls{
+    position:absolute; left:0; right:0; bottom:0; z-index:3;
+    padding:22px 10px 6px;
+    background:linear-gradient(to top, rgba(0,0,0,.85), rgba(0,0,0,.45) 55%, transparent);
+    transition:opacity .2s; user-select:none;
+  }
+  .progress{
+    position:relative; height:16px; display:flex; align-items:center;
+    cursor:pointer; touch-action:none;
+  }
+  .progress .track{
+    position:relative; width:100%; height:4px; border-radius:3px;
+    background:rgba(255,255,255,.25); transition:height .1s;
+  }
+  .progress:hover .track, .progress.drag .track{height:6px}
+  .progress .buffered, .progress .played{
+    position:absolute; left:0; top:0; bottom:0; width:0; border-radius:3px;
+  }
+  .progress .buffered{background:rgba(255,255,255,.4)}
+  .progress .played{background:var(--accent)}
+  .progress .thumb{
+    position:absolute; top:50%; left:0; width:12px; height:12px; margin-left:-6px;
+    border-radius:50%; background:var(--accent); transform:translateY(-50%) scale(0);
+    transition:transform .1s; pointer-events:none;
+  }
+  .progress:hover .thumb, .progress.drag .thumb{transform:translateY(-50%) scale(1)}
+  .btnrow{display:flex; align-items:center; gap:2px; padding-top:2px}
+  .cbtn{
+    background:none; border:0; padding:6px; border-radius:6px; color:#fff;
+    display:flex; align-items:center; justify-content:center; flex:none;
+  }
+  .cbtn:hover{background:rgba(255,255,255,.12); color:#fff; border-color:transparent}
+  .cbtn svg{width:22px; height:22px; fill:currentColor; display:block}
+  #btnSpeed{font-size:12px; font-weight:600; min-width:42px; padding:6px 6px; font-variant-numeric:tabular-nums}
+  .vol{
+    -webkit-appearance:none; appearance:none; width:72px; height:4px; margin:0 6px;
+    border-radius:2px; background:rgba(255,255,255,.3); outline:none; cursor:pointer; flex:none;
+  }
+  .vol::-webkit-slider-thumb{
+    -webkit-appearance:none; width:12px; height:12px; border-radius:50%; background:#fff; cursor:pointer;
+  }
+  .vol::-moz-range-thumb{width:12px; height:12px; border:0; border-radius:50%; background:#fff; cursor:pointer}
+  .ctime{font-size:12px; color:#e6e6e6; white-space:nowrap; font-variant-numeric:tabular-nums; padding:0 8px; flex:none}
+  .ctitle{
+    flex:1; min-width:0; font-size:12px; color:#cfd3dc;
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:0 6px;
+  }
+  @media (max-width: 700px){ .ctitle{display:none} .vol{width:52px} }
+  .videowrap:fullscreen{width:100vw; height:100vh}
+  .videowrap:-webkit-full-screen{width:100vw; height:100vh}
+
+  .nowbar{
+    display:flex; gap:10px; align-items:center; padding:10px 14px;
+    background:var(--panel); border-top:1px solid var(--line);
+  }
+  .nowbar .epnow{font-weight:700; white-space:nowrap}
+  .nowbar .title{color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1}
+  .nowbar .spacer{flex:1}
+  .side{display:flex; flex-direction:column; min-height:0; background:var(--panel); border-left:1px solid var(--line)}
+  .drama{padding:14px; border-bottom:1px solid var(--line)}
+  .drama h1{margin:0 0 6px; font-size:16px; line-height:1.3}
+  .drama .meta{color:var(--dim); font-size:12px; display:flex; gap:8px; flex-wrap:wrap}
+  .drama .tags{margin-top:6px; display:flex; gap:6px; flex-wrap:wrap}
+  .drama .tag{font-size:11px; color:var(--accent); border:1px solid #1d4a4a; padding:2px 7px; border-radius:99px}
+  .drama p.desc{color:var(--dim); font-size:12px; margin:8px 0 0; max-height:88px; overflow:auto}
+  .eplist{flex:1; overflow:auto; padding:8px}
+  .ep{
+    display:flex; gap:10px; align-items:center; padding:8px; border-radius:8px; cursor:pointer;
+    border:1px solid transparent;
+  }
+  .ep:hover{background:var(--panel2)}
+  .ep.active{background:#152428; border-color:#1f5a63}
+  .ep .num{width:30px; text-align:center; color:var(--dim); font-variant-numeric:tabular-nums}
+  .ep.active .num{color:var(--accent); font-weight:700}
+  .ep img{width:54px; height:96px; object-fit:cover; border-radius:6px; background:#000; flex:none}
+  .ep .info{min-width:0}
+  .ep .info .t{font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .ep .info .d{font-size:11px; color:var(--dim)}
+  .ep .state{margin-left:auto; font-size:11px; color:#7ef0c2; white-space:nowrap}
+  .msg{padding:8px 14px; font-size:12px; color:#ffd479; background:#231d0c; border-top:1px solid #4a3a10}
+  .msg.hidden{display:none}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">tiktok <span>series</span> player</div>
+  <input id="link" placeholder="paste any episode link (vt.tiktok.com/… or tiktok.com/@user/video/…)" spellcheck="false">
+  <button id="load" class="primary">Load</button>
+  <span id="status" class="pill">checking…</span>
+  <button id="login">Log in</button>
+</header>
+<main>
+  <section class="stage">
+    <div class="videowrap" id="videowrap">
+      <video id="v" playsinline referrerpolicy="no-referrer"></video>
+      <div id="vspin" class="vspin hidden"><div class="spinner"></div></div>
+      <div id="flash" class="flash"></div>
+      <div id="overlay" class="overlay"><div><div class="spinner"></div><div id="overlayText">paste a TikTok drama episode link</div></div></div>
+      <div id="controls" class="controls">
+        <div class="progress" id="progress" title="Seek">
+          <div class="track">
+            <div class="buffered" id="pBuf"></div>
+            <div class="played" id="pPlayed"></div>
+            <div class="thumb" id="pThumb"></div>
+          </div>
+        </div>
+        <div class="btnrow">
+          <button class="cbtn" id="btnPlay" title="Play (Space)"></button>
+          <button class="cbtn" id="btnBack" title="Back 10 seconds (← or J)"></button>
+          <button class="cbtn" id="btnFwd" title="Forward 10 seconds (→ or L)"></button>
+          <button class="cbtn" id="btnMute" title="Mute (M)"></button>
+          <input id="vol" class="vol" type="range" min="0" max="1" step="0.01" value="1" title="Volume (↑ / ↓)">
+          <div class="ctime"><span id="cur">0:00</span> / <span id="dur">0:00</span></div>
+          <div class="ctitle" id="ctitle"></div>
+          <button class="cbtn" id="btnSpeed" title="Playback speed ( &lt; / &gt; )">1x</button>
+          <button class="cbtn" id="btnPip" title="Picture in picture"></button>
+          <button class="cbtn" id="btnFs" title="Fullscreen (F)"></button>
+        </div>
+      </div>
+    </div>
+    <div class="nowbar">
+      <button id="prev" title="Previous episode (Shift+← or P)">◀ prev</button>
+      <div class="epnow" id="nowEp">—</div>
+      <div class="title" id="nowTitle"></div>
+      <button id="next" title="Next episode (Shift+→ or N)">next ▶</button>
+      <label class="pill" style="cursor:pointer"><input type="checkbox" id="autonext" checked> autoplay next</label>
+    </div>
+    <div id="msg" class="msg hidden"></div>
+  </section>
+  <aside class="side">
+    <div class="drama">
+      <h1 id="dName">no drama loaded</h1>
+      <div class="meta" id="dMeta"></div>
+      <div class="tags" id="dTags"></div>
+      <p class="desc" id="dDesc"></p>
+    </div>
+    <div class="eplist" id="eps"></div>
+  </aside>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const v = $("v");
+const wrap = $("videowrap");
+const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+const ICON = {
+  play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>',
+  back: '<svg viewBox="0 0 24 24"><path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/><text x="12.5" y="16" text-anchor="middle" font-size="6.5" font-weight="700" font-family="Arial,sans-serif" fill="currentColor">10</text></svg>',
+  fwd: '<svg viewBox="0 0 24 24"><path d="M12 5V1l5 5-5 5V7c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6h2c0 4.42-3.58 8-8 8s-8-3.58-8-8 3.58-8 8-8z"/><text x="11.5" y="16" text-anchor="middle" font-size="6.5" font-weight="700" font-family="Arial,sans-serif" fill="currentColor">10</text></svg>',
+  volOn: '<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>',
+  volOff: '<svg viewBox="0 0 24 24"><path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/></svg>',
+  fsEnter: '<svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>',
+  fsExit: '<svg viewBox="0 0 24 24"><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg>',
+  pip: '<svg viewBox="0 0 24 24"><path d="M19 11h-8v6h8v-6zm4 8V4c0-1.1-.9-2-2-2H3c-1.1 0-2 .9-2 2v15c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2zm-2 0H3V4h18v15z"/></svg>',
+};
+
+const state = {
+  drama: null,
+  episodes: [],
+  index: -1,
+  handle: "",
+  play: {},          // itemId -> url
+  playPending: {},   // itemId -> Promise
+  times: {},         // itemId -> seconds watched (per drama, localStorage)
+  _ep: null,         // episode that is loaded in the <video>
+  switching: false,  // true while a new source is loading (do not save the old time)
+  speed: 1,
+  busy: false,
+};
+
+function store(key, val) { try { localStorage.setItem(key, val); } catch (e) {} }
+function load(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+
+function fmtTime(s) {
+  if (!isFinite(s) || s < 0) s = 0;
+  s = Math.floor(s);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(r).padStart(2, "0");
+}
+// episode durations from the API are milliseconds
+function fmtDur(ms) {
+  let s = Number(ms) || 0;
+  if (s > 1000) s = s / 1000;
+  return fmtTime(s);
+}
+
+function overlay(show, text, spin) {
+  const o = $("overlay");
+  o.classList.toggle("hidden", !show);
+  if (text !== undefined) $("overlayText").innerHTML = text;
+  o.querySelector(".spinner").style.display = spin === false ? "none" : "";
+  if (show) wrap.classList.remove("idle");
+}
+
+function toast(text) {
+  const m = $("msg");
+  if (!text) { m.classList.add("hidden"); return; }
+  m.textContent = text;
+  m.classList.remove("hidden");
+}
+
+async function api(path) {
+  const r = await fetch(path);
+  const j = await r.json().catch(() => ({ error: "bad json from server" }));
+  if (!r.ok) throw new Error(j.error || ("http " + r.status));
+  return j;
+}
+
+async function refreshStatus() {
+  try {
+    const st = await api("/api/status");
+    const pill = $("status");
+    pill.textContent = st.loggedIn ? "logged in"
+      : (st.interactive === false ? "not logged in (set TIKTOK_COOKIES)" : "not logged in");
+    pill.className = "pill " + (st.loggedIn ? "ok" : "bad");
+    $("login").style.display = (st.loggedIn || st.interactive === false) ? "none" : "";
+  } catch (e) {
+    $("status").textContent = "browser not ready";
+    $("status").className = "pill bad";
+  }
+}
+
+$("login").addEventListener("click", async () => {
+  try {
+    const r = await fetch("/api/login", { method: "POST" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(j.error || "could not open the login window"); return; }
+    toast("a TikTok login window opened — log in there, then come back here");
+  } catch (e) { toast("could not open the login window"); return; }
+  setTimeout(refreshStatus, 4000);
+  setTimeout(refreshStatus, 12000);
+  setTimeout(refreshStatus, 25000);
+});
+
+// ---------------------------------------------------------------- progress storage
+
+function readSaved(dramaId) {
+  try { return JSON.parse(load("tsp:" + dramaId) || "null"); } catch (e) { return null; }
+}
+function readTimes(dramaId) {
+  try {
+    const t = JSON.parse(load("tsp:times:" + dramaId) || "null");
+    return t && typeof t === "object" ? t : {};
+  } catch (e) { return {}; }
+}
+
+function writeProgress(ep, t) {
+  if (!state.drama || !ep) return;
+  t = isFinite(t) ? t : 0;
+  state.times[ep.id] = t;
+  store("tsp:times:" + state.drama.dramaId, JSON.stringify(state.times));
+  store("tsp:" + state.drama.dramaId, JSON.stringify({
+    number: ep.number, itemId: ep.id, t: Math.round(t),
+  }));
+  const el = document.querySelector('.ep[data-i="' + state.index + '"] .state');
+  if (el && state._ep && state._ep.id === ep.id) {
+    el.textContent = t > 1 ? fmtTime(t) : (state.play[ep.id] ? "ready" : "");
+  }
+}
+
+function flushProgress() {
+  if (!state.drama || !state._ep || state.switching) return;
+  if (!v.getAttribute("src") || v.readyState < 1) return;
+  writeProgress(state._ep, v.currentTime || 0);
+}
+
+// ---------------------------------------------------------------- resolve a link
+
+async function loadLink(text) {
+  if (!text || !text.trim()) return;
+  overlay(true, "resolving drama…");
+  toast("");
+  try {
+    const j = await api("/api/resolve?url=" + encodeURIComponent(text));
+    state.drama = j.drama;
+    state.episodes = j.episodes || [];
+    state.handle = j.drama.handle;
+    state.play = {};
+    state.playPending = {};
+    state._ep = null;
+    state.index = -1;
+    state.times = readTimes(j.drama.dramaId);
+    renderDrama();
+    renderEpisodes();
+
+    // start at the episode from the link, else at the saved spot, else ep 1
+    const saved = readSaved(j.drama.dramaId);
+    let target = state.episodes.findIndex(e => e.id === j.current.itemId);
+    if (target < 0 && saved) target = state.episodes.findIndex(e => e.number === saved.number);
+    if (target < 0) target = 0;
+    if (j.current.playUrl) state.play[j.current.itemId] = j.current.playUrl;
+    await playIndex(target);   // playIndex restores the saved time for that episode
+  } catch (e) {
+    overlay(true, "<b>could not load</b><br>" + e.message, false);
+  }
+}
+
+// ---------------------------------------------------------------- rendering
+
+function renderDrama() {
+  const d = state.drama;
+  $("dName").textContent = d.name || "untitled drama";
+  $("dMeta").innerHTML = [
+    d.numVideos ? d.numVideos + " episodes" : "",
+    d.handle ? "@" + d.handle : "",
+    d.isLimitedFree ? "free" : "",
+  ].filter(Boolean).map(x => "<span>" + x + "</span>").join("");
+  $("dTags").innerHTML = (d.themes || []).map(t => '<span class="tag">' + t + "</span>").join("");
+  $("dDesc").textContent = d.description || "";
+}
+
+function renderEpisodes() {
+  const box = $("eps");
+  box.innerHTML = "";
+  state.episodes.forEach((e, i) => {
+    const row = document.createElement("div");
+    row.className = "ep" + (i === state.index ? " active" : "");
+    row.dataset.i = i;
+    const savedT = state.times[e.id] || 0;
+    const label = savedT > 1 ? fmtTime(savedT) : (state.play[e.id] ? "ready" : "");
+    row.innerHTML =
+      '<div class="num">' + (e.number || i + 1) + "</div>" +
+      (e.cover ? '<img loading="lazy" referrerpolicy="no-referrer" src="' + e.cover + '">' : "") +
+      '<div class="info"><div class="t">' + (e.desc || ("Episode " + (e.number || i + 1))) + "</div>" +
+      '<div class="d">' + fmtDur(e.duration) + "</div></div>" +
+      '<div class="state">' + label + "</div>";
+    row.addEventListener("click", () => playIndex(i));
+    box.appendChild(row);
+  });
+}
+
+function markActive() {
+  document.querySelectorAll("#eps .ep").forEach((el) => {
+    el.classList.toggle("active", Number(el.dataset.i) === state.index);
+  });
+  const cur = document.querySelector("#eps .ep.active");
+  if (cur) cur.scrollIntoView({ block: "nearest" });
+}
+
+// ---------------------------------------------------------------- media source
+
+// the CDN 403s anonymous requests, so media goes through the local server which holds the
+// logged-in browser cookies
+function mediaSrc(u) {
+  return "/media?u=" + encodeURIComponent(u);
+}
+
+async function resolvePlay(itemId, force) {
+  if (!force && state.play[itemId]) return state.play[itemId];
+  if (!force && state.playPending[itemId]) return state.playPending[itemId];
+  const p = api("/api/play?id=" + encodeURIComponent(itemId) + "&handle=" + encodeURIComponent(state.handle) +
+                (force ? "&force=1" : ""))
+    .then(j => { state.play[itemId] = j.url; delete state.playPending[itemId]; return j.url; })
+    .catch(err => { delete state.playPending[itemId]; throw err; });
+  state.playPending[itemId] = p;
+  return p;
+}
+
+// load a stream into the video and restore startAt once the duration is known.
+// switching=true stops the 5s save timer from overwriting the new episode with 0:00.
+function loadSource(url, startAt) {
+  return new Promise((resolve) => {
+    state.switching = true;
+    let settled = false;
+    const onMeta = () => { v.removeEventListener("loadedmetadata", onMeta); apply(); };
+    const apply = () => {
+      v.removeEventListener("loadedmetadata", onMeta);
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (startAt > 0 && isFinite(v.duration) && v.duration > 0) {
+        const t = startAt >= v.duration - 2 ? 0 : startAt;   // finished last time: start over
+        if (t > 0) { try { v.currentTime = t; } catch (e) {} }
+      }
+      state.switching = false;
+      resolve();
+    };
+    const timer = setTimeout(apply, 12000);
+    v.src = url;
+    try { v.load(); } catch (e) {}
+    if (v.readyState >= 1) apply(); else v.addEventListener("loadedmetadata", onMeta);
+  });
+}
+
+// ---------------------------------------------------------------- playback
+
+async function playIndex(i, startAt) {
+  if (i < 0 || i >= state.episodes.length) return;
+  const ep = state.episodes[i];
+  if (state._ep) {
+    // save the old episode time first, then stop it so it cannot play under the overlay
+    flushProgress();
+    try { v.pause(); } catch (e) {}
+  }
+  // block the 5s save timer while the new episode resolves and loads
+  state.switching = true;
+  state.index = i;
+  state._ep = null;
+
+  // resume: explicit startAt, else saved time for this episode, else the last-watched record
+  let resumeAt = startAt;
+  if (resumeAt === undefined) {
+    const saved = state.drama ? readSaved(state.drama.dramaId) : null;
+    if (state.times[ep.id] !== undefined) resumeAt = state.times[ep.id];
+    else if (saved && saved.number === ep.number && saved.itemId === ep.id) resumeAt = saved.t || 0;
+    else resumeAt = 0;
+  }
+  resumeAt = Number(resumeAt) || 0;
+  if (resumeAt < 2) resumeAt = 0;
+
+  markActive();
+  $("nowEp").textContent = "EP " + (ep.number || i + 1);
+  $("nowTitle").textContent = ep.desc || "";
+  $("ctitle").textContent = "EP " + (ep.number || i + 1) + (ep.desc ? " · " + ep.desc : "");
+  $("vspin").classList.add("hidden");
+  overlay(true, "resolving media url<br><b>episode " + (ep.number || i + 1) + "</b>", true);
+
+  let url;
+  try {
+    url = await resolvePlay(ep.id, false);
+  } catch (e) {
+    // one forced retry - urls expire, and the page may have served a stale one
+    try {
+      url = await resolvePlay(ep.id, true);
+    } catch (e2) {
+      state.switching = false;
+      setPlayIcon(false);
+      toast(e2.message);
+      overlay(true, "<b>no playable url</b><br>" + e2.message, false);
+      return;
+    }
+  }
+  if (state.index !== i) return;   // user picked another episode while resolving
+
+  state._ep = ep;
+  await loadSource(mediaSrc(url), resumeAt);
+  if (state.index !== i) return;
+
+  try { v.playbackRate = state.speed; } catch (e) {}
+  try { await v.play(); } catch (e) { /* autoplay blocked: user presses play */ }
+  overlay(false);
+  toast("");
+  setPlayIcon(!v.paused);
+  const el = document.querySelector('.ep[data-i="' + i + '"] .state');
+  if (el) el.textContent = resumeAt > 1 ? fmtTime(resumeAt) : "ready";
+  updateProgress();
+  showControls();
+  prefetch(i + 1);
+  prefetch(i + 2);
+}
+
+function prefetch(i) {
+  const ep = state.episodes[i];
+  if (!ep || state.play[ep.id] || state.playPending[ep.id]) return;
+  resolvePlay(ep.id, false).catch(() => {});
+}
+
+// ---------------------------------------------------------------- custom controls
+
+let flashTimer = null;
+function flash(html) {
+  const f = $("flash");
+  f.innerHTML = html;
+  f.classList.add("show");
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => f.classList.remove("show"), 550);
+}
+function flashText(t) { flash('<span class="ftxt">' + t + "</span>"); }
+
+function setPlayIcon(playing) {
+  $("btnPlay").innerHTML = playing ? ICON.pause : ICON.play;
+  $("btnPlay").title = playing ? "Pause (Space)" : "Play (Space)";
+}
+
+let idleTimer = null;
+function showControls() {
+  wrap.classList.remove("idle");
+  clearTimeout(idleTimer);
+  const overlayShown = !$("overlay").classList.contains("hidden");
+  if (state._ep && !v.paused && !dragging && !overlayShown) {
+    idleTimer = setTimeout(() => wrap.classList.add("idle"), 2600);
+  }
+}
+
+function togglePlay() {
+  if (!state._ep || state.switching) return;
+  if (v.paused) { v.play().catch(() => {}); flash(ICON.play); }
+  else { v.pause(); flash(ICON.pause); }
+  showControls();
+}
+
+function skip(sec) {
+  if (!state._ep || !isFinite(v.duration) || v.duration <= 0) return;
+  const t = Math.min(Math.max(0, (v.currentTime || 0) + sec), Math.max(0, v.duration - 0.05));
+  try { v.currentTime = t; } catch (e) {}
+  flash(sec < 0 ? ICON.back : ICON.fwd);
+  updateProgress();
+  showControls();
+}
+
+function updateVolUI() {
+  const on = !v.muted && v.volume > 0;
+  $("btnMute").innerHTML = on ? ICON.volOn : ICON.volOff;
+  $("btnMute").title = on ? "Mute (M)" : "Unmute (M)";
+  $("vol").value = on ? v.volume : 0;
+}
+
+function applyVolume(x, muted) {
+  v.volume = Math.min(1, Math.max(0, x));
+  v.muted = !!muted;
+  if (v.muted) $("vol").value = 0;
+  store("tsp:vol", String(v.volume));
+  store("tsp:muted", v.muted ? "1" : "0");
+  updateVolUI();
+}
+
+function toggleMute() {
+  const next = !v.muted;
+  if (!next && v.volume === 0) v.volume = 0.5;
+  applyVolume(v.volume, next);
+  flashText(next ? "Muted" : "Volume " + Math.round(v.volume * 100) + "%");
+  showControls();
+}
+
+function nudgeVolume(delta) {
+  const cur = v.muted ? 0 : v.volume;
+  applyVolume(Math.min(1, Math.max(0, cur + delta)), false);
+  flashText(Math.round(v.volume * 100) + "%");
+  showControls();
+}
+
+function setSpeed(s) {
+  state.speed = s;
+  try { v.playbackRate = s; } catch (e) {}
+  $("btnSpeed").textContent = s + "x";
+  store("tsp:speed", String(s));
+  flashText(s + "x");
+  showControls();
+}
+function cycleSpeed(dir) {
+  let i = SPEEDS.indexOf(state.speed);
+  if (i < 0) i = SPEEDS.indexOf(1);
+  i = Math.min(SPEEDS.length - 1, Math.max(0, i + dir));
+  setSpeed(SPEEDS[i]);
+}
+
+function fsElement() {
+  return document.fullscreenElement || document.webkitFullscreenElement || null;
+}
+function toggleFullscreen() {
+  if (fsElement()) {
+    (document.exitFullscreen || document.webkitExitFullscreen || function () {}).call(document);
+  } else if (wrap.requestFullscreen) {
+    wrap.requestFullscreen().catch(() => {});
+  } else if (wrap.webkitRequestFullscreen) {
+    wrap.webkitRequestFullscreen();
+  } else if (v.webkitEnterFullscreen) {
+    v.webkitEnterFullscreen();   // iOS Safari: video-only fullscreen
+  }
+  showControls();
+}
+function updateFsUI() {
+  const fs = !!fsElement();
+  $("btnFs").innerHTML = fs ? ICON.fsExit : ICON.fsEnter;
+  $("btnFs").title = fs ? "Exit fullscreen (F)" : "Fullscreen (F)";
+  if (fs) showControls();
+}
+
+// progress bar + time
+let dragging = false, previewRatio = 0;
+function updateProgress() {
+  const d = isFinite(v.duration) ? v.duration : 0;
+  const t = dragging ? previewRatio * d : (v.currentTime || 0);
+  const ratio = d > 0 ? Math.min(1, Math.max(0, t / d)) : 0;
+  $("pPlayed").style.width = (ratio * 100) + "%";
+  $("pThumb").style.left = (ratio * 100) + "%";
+  let end = 0;
+  try {
+    const b = v.buffered;
+    for (let i = 0; i < b.length; i++) {
+      if (b.start(i) <= (v.currentTime || 0) + 0.5 && b.end(i) > end) end = b.end(i);
+    }
+  } catch (e) {}
+  $("pBuf").style.width = (d > 0 ? Math.min(100, end / d * 100) : 0) + "%";
+  $("cur").textContent = fmtTime(t);
+  $("dur").textContent = fmtTime(d);
+}
+
+const prog = $("progress");
+function progRatio(e) {
+  const r = prog.getBoundingClientRect();
+  return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+}
+prog.addEventListener("pointerdown", (e) => {
+  if (!isFinite(v.duration) || v.duration <= 0) return;
+  dragging = true;
+  previewRatio = progRatio(e);
+  prog.classList.add("drag");
+  try { prog.setPointerCapture(e.pointerId); } catch (err) {}
+  updateProgress();
+  showControls();
+  e.preventDefault();
+});
+prog.addEventListener("pointermove", (e) => {
+  if (!dragging) return;
+  previewRatio = progRatio(e);
+  updateProgress();
+});
+function endDrag(e, commit) {
+  if (!dragging) return;
+  dragging = false;
+  prog.classList.remove("drag");
+  const r = progRatio(e);
+  const d = v.duration;
+  if (commit && isFinite(d) && d > 0) {
+    try { v.currentTime = Math.min(Math.max(0, r * d), d - 0.05); } catch (err) {}
+  }
+  updateProgress();
+  showControls();
+}
+prog.addEventListener("pointerup", (e) => endDrag(e, true));
+prog.addEventListener("pointercancel", (e) => endDrag(e, false));
+
+// click = play / pause, double click = fullscreen (like YouTube)
+let clickTimer = null;
+v.addEventListener("click", () => {
+  if (clickTimer) return;
+  clickTimer = setTimeout(() => { clickTimer = null; togglePlay(); }, 200);
+});
+v.addEventListener("dblclick", () => {
+  if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
+  toggleFullscreen();
+});
+
+// buttons
+$("btnPlay").addEventListener("click", togglePlay);
+$("btnBack").addEventListener("click", () => skip(-10));
+$("btnFwd").addEventListener("click", () => skip(10));
+$("btnMute").addEventListener("click", toggleMute);
+$("vol").addEventListener("input", () => {
+  const x = Number($("vol").value);
+  applyVolume(x, x <= 0);
+  showControls();
+});
+$("btnSpeed").addEventListener("click", () => cycleSpeed(1));
+$("btnFs").addEventListener("click", toggleFullscreen);
+$("btnPip").addEventListener("click", async () => {
+  try {
+    if (document.pictureInPictureElement) await document.exitPictureInPicture();
+    else if (document.pictureInPictureEnabled && state._ep) await v.requestPictureInPicture();
+  } catch (e) {}
+});
+if (!document.pictureInPictureEnabled) $("btnPip").style.display = "none";
+
+document.addEventListener("fullscreenchange", updateFsUI);
+document.addEventListener("webkitfullscreenchange", updateFsUI);
+
+// keep buttons visible while the mouse moves, hide them while playing
+["mousemove", "pointerdown", "touchstart"].forEach((ev) =>
+  wrap.addEventListener(ev, showControls, { passive: true }));
+
+// ---------------------------------------------------------------- video events
+
+v.addEventListener("timeupdate", updateProgress);
+v.addEventListener("durationchange", updateProgress);
+v.addEventListener("progress", updateProgress);
+v.addEventListener("loadedmetadata", () => {
+  try { v.playbackRate = state.speed; } catch (e) {}
+  updateProgress();
+});
+v.addEventListener("play", () => { setPlayIcon(true); showControls(); });
+v.addEventListener("pause", () => {
+  setPlayIcon(false);
+  showControls();
+  if (!v.ended) flushProgress();
+});
+v.addEventListener("playing", () => {
+  $("vspin").classList.add("hidden");
+  setPlayIcon(true);
+  showControls();
+});
+v.addEventListener("waiting", () => {
+  if (state._ep) $("vspin").classList.remove("hidden");
+});
+v.addEventListener("seeking", () => {
+  if (state._ep) $("vspin").classList.remove("hidden");
+});
+v.addEventListener("seeked", () => {
+  $("vspin").classList.add("hidden");
+  if (!v.ended) flushProgress();
+});
+v.addEventListener("canplay", () => $("vspin").classList.add("hidden"));
+
+v.addEventListener("ended", () => {
+  const ep = state._ep;
+  if (ep && state.drama) writeProgress(ep, 0);
+  if ($("autonext").checked) playIndex(state.index + 1);
+  else showControls();
+});
+
+v.addEventListener("error", async () => {
+  const ep = state.episodes[state.index];
+  if (!ep || !v.getAttribute("src") || !state._ep || state._ep.id !== ep.id) return;
+  const at = isFinite(v.currentTime) && v.currentTime > 0 ? v.currentTime : (state.times[ep.id] || 0);
+  $("vspin").classList.add("hidden");
+  overlay(true, "stream failed - re-resolving…", true);
+  try {
+    const url = await resolvePlay(ep.id, true);
+    await loadSource(mediaSrc(url), at);
+    try { await v.play(); } catch (e) {}
+    overlay(false);
+    toast("");
+    setPlayIcon(!v.paused);
+    updateProgress();
+    showControls();
+  } catch (e) {
+    toast(e.message);
+    overlay(true, "<b>stream failed</b><br>" + e.message, false);
+  }
+});
+
+// ---------------------------------------------------------------- wiring
+
+$("load").addEventListener("click", () => loadLink($("link").value));
+$("link").addEventListener("keydown", (e) => { if (e.key === "Enter") loadLink($("link").value); });
+$("prev").addEventListener("click", () => playIndex(state.index - 1));
+$("next").addEventListener("click", () => playIndex(state.index + 1));
+
+document.addEventListener("keydown", (e) => {
+  const tag = (e.target.tagName || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target.isContentEditable) return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key;
+  if (k === " " || k === "k" || k === "K") { e.preventDefault(); togglePlay(); }
+  else if (k === "ArrowLeft" || k === "j" || k === "J") {
+    e.preventDefault();
+    if (e.shiftKey) playIndex(state.index - 1); else skip(-10);
+  }
+  else if (k === "ArrowRight" || k === "l" || k === "L") {
+    e.preventDefault();
+    if (e.shiftKey) playIndex(state.index + 1); else skip(10);
+  }
+  else if (k === "ArrowUp") { e.preventDefault(); nudgeVolume(0.05); }
+  else if (k === "ArrowDown") { e.preventDefault(); nudgeVolume(-0.05); }
+  else if (k === "m" || k === "M") toggleMute();
+  else if (k === "f" || k === "F") { e.preventDefault(); toggleFullscreen(); }
+  else if (k === "p" || k === "P") playIndex(state.index - 1);
+  else if (k === "n" || k === "N") playIndex(state.index + 1);
+  else if (k === ">" || k === ".") cycleSpeed(1);
+  else if (k === "<" || k === ",") cycleSpeed(-1);
+  else if (k >= "0" && k <= "9") {
+    if (state._ep && isFinite(v.duration) && v.duration > 0) {
+      try { v.currentTime = v.duration * (Number(k) / 10); } catch (err) {}
+      updateProgress();
+    }
+  }
+  if (state._ep) showControls();
+});
+
+// ---------------------------------------------------------------- init
+
+(function initPrefs() {
+  const vol = parseFloat(load("tsp:vol"));
+  if (isFinite(vol)) v.volume = Math.min(1, Math.max(0, vol));
+  v.muted = load("tsp:muted") === "1";
+  const sp = parseFloat(load("tsp:speed"));
+  if (SPEEDS.includes(sp)) state.speed = sp;
+  $("btnBack").innerHTML = ICON.back;
+  $("btnFwd").innerHTML = ICON.fwd;
+  $("btnPip").innerHTML = ICON.pip;
+  setPlayIcon(false);
+  setSpeed(state.speed);
+  applyVolume(v.volume, v.muted);
+  updateFsUI();
+  updateProgress();
+})();
+
+setInterval(flushProgress, 5000);
+window.addEventListener("beforeunload", flushProgress);
+window.addEventListener("pagehide", flushProgress);
+document.addEventListener("visibilitychange", () => { if (document.hidden) flushProgress(); });
+
+refreshStatus();
+setInterval(refreshStatus, 20000);
+</script>
+</body>
+</html>

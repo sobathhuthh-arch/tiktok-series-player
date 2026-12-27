@@ -1,43 +1,47 @@
 # STATE — tiktok-series-player
 
 ## GOAL
-Paste one TikTok episode link -> watch the whole short drama in one local player (episode list,
-autoplay next, resume).
+Paste one TikTok episode link -> watch the whole short drama in one player (episode list,
+autoplay next, resume), usable on a phone from an always-on hosted URL.
 
 ## NOW
-Working end to end. `test_ui.py` green: link resolves, ep 4 plays (87.5s), jumping to the end
-rolls into ep 5 (76.8s) on its own.
+Hosted on Freebuff Sites (worker + static player, cookies only, no Chromium/Playwright):
+production https://tiktok-series-player-7hnfnd.freebuff.site (published),
+preview https://tiktok-series-player-7hnfnd-preview.freebuff.site.
 
-## NEXT
-Nothing required. Optional: last-watched progress per drama is localStorage only; could be
-moved server-side. Could also add a "download episode" button (same /media stream -> file).
+Done: worker routes resolve / play / media / status / healthz, ACCESS_TOKEN gate,
+64 MB media cap, episode-list playAddr first + item detail fallback, 403 retry once 2 s,
+sessionid/sid_tt status, local mocked worker tests (node test_worker.mjs) pass.
+Runtime proof: outbound fetch carries the Cookie header (TikTok drama detail returned
+statusCode 0 with cookie vs 100004 without; httpbin echoed the canary).
 
-## TOUCHED
-- `server.py` — routes: `/`, `/api/status|login|resolve|play|episodes|shot|open|fetch|probe`, `/media`
-- `resolver.py` — unsigned drama endpoints + Playwright persistent-profile service
-- `player.html` — UI: episode grid (covers), video, prev/next, autoplay next, resume, prefetch
-- `test_ui.py` — end-to-end check
-- `probe/` — dev scratch (the requests that mapped the drama API + WAF findings)
+Waiting: TIKTOK_COOKIES secret in Sites (production). After that: run tests a-e with curl
+and paste raw outputs; f (phone) is the user's.
+
+## TOUCHED (branch hosting)
+- `worker/index.js` — Sites worker
+- `public/index.html` — copy of `player.html` served by the worker
+- `freebuff-site.json` — Sites manifest (entrypoint + assets)
+- `test_worker.mjs` — mocked worker checks
+- `SITE.md` — site id, URLs, secret names (no values)
+- `README.md` — worker routes, secrets, cookie source, test list a-g
 
 ## DECIDED
-- Episode list via in-page signed fetch of `/api/drama/episode/item_list/` — the only variant
-  that returns covers; unsigned fallback exists (`episode_list_unsigned`).
-- Media url from SSR `video.playAddr` (populated only when logged in); perf entries
-  (`v16-webapp...`) are kept as a fallback candidate list.
-- Media bytes go through `/media?u=` because the CDN 403s anything without the session
-  cookies; the proxy adds Referer/Origin and forwards Range.
-- Resolver browser is headed (login needs a visible window) and persistent in
-  `browser_profile/`; server relaunches it automatically if the window is closed.
+- Cookie-only TikTok access: raw Cookie header in TIKTOK_COOKIES; no signature, no browser.
+- Episode list from /api/drama/episode/item_list/ with the Cookie header (returns
+  video.playAddr, video.bitrateInfo, video.cover, duration).
+- /api/play serves playAddr from the episode list first; /api/item/detail/ only as fallback.
+- /media sends Cookie + Referer + Origin + Range; passes 206, Content-Range, Content-Type,
+  Accept-Ranges back; caps one response at 64 MB. <video> always points at the worker /media.
+- ACCESS_TOKEN gate on every route except /healthz; `?k=` sets HttpOnly `tsp_auth`.
+- Hosted mode has no login window: /api/login answers 409; player hides the Log in button.
+
+## ENV / SECRETS
+- Sites secrets (production): ACCESS_TOKEN (set), TIKTOK_COOKIES (pending, user adds).
+- Local copy of the token: `.secrets/access_token` (gitignored).
+- Local PC cookie source: `curl -s http://127.0.0.1:8765/api/cookies` (python server.py).
 
 ## DEAD ENDS
-- unsigned `www.tiktok.com/api/item/detail/` -> empty body (needs X-Gnarly signature)
-- `/api/post/item_list/`, `/api/mix/item_list/` unsigned -> 429/empty
-- SSR `video.playAddr` logged out -> empty string
-- video page fetched with plain `requests` -> WAF 1462-byte challenge page
-- launching the server with `Start-Process -WindowStyle Hidden` -> Chromium window inherits
-  SW_HIDE and is invisible; start it without that flag
-
-## ENV
-- python 3.12 has playwright; `python server.py`, port 8765
-- the API maps a drama episode url to `/shortdrama/episode/<dramaID>/<episode>` after redirect
-- logged-in video page can answer 403 for a few minutes after heavy traffic (WAF) — it clears
+- Playwright/Chromium in hosted containers: dropped for Sites (no containers).
+- Freebuff Sites Workers cannot run Python/Chromium; worker is JS only.
+- unsigned /api/item/detail/ and episode list without cookies -> statusCode 100004, no playAddr.

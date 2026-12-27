@@ -1,258 +1,125 @@
 # tiktok-series-player
 
-Paste one episode link, get the whole TikTok short drama in one player: episode list, next /
-prev, autoplay next, resume where you stopped.
+Paste one TikTok short-drama episode link, get the whole drama in one player: episode list with
+covers, next / prev, autoplay next, resume where you stopped, fullscreen, skip 10 s.
 
-## what it does with a link
+Hosted on **Freebuff Sites**: a Worker (`worker/index.js`) plus the static player
+(`public/index.html`). The worker uses **cookies only** — no Chromium, no Playwright, no request
+signature.
 
-1. `vt.tiktok.com/…` short link is expanded.
-2. The episode page is loaded in a real browser (`browser_profile/`) and its SSR payload gives
-   `dramaInfo` -> `dramaID`, `dramaName`, `numVideos`, `EpisodeNumber`.
-3. The full episode list comes from TikTok's own drama endpoint
-   (`/api/drama/episode/item_list/`), fetched from inside the page so TikTok's SDK signs the
-   call and returns covers + durations.
-4. Each episode's streaming URL is resolved through the same signed session and cached for
-   25 minutes. The next two episodes are prefetched while you watch the current one.
+- live URL: https://tiktok-series-player-7hnfnd.freebuff.site
+- preview URL: https://tiktok-series-player-7hnfnd-preview.freebuff.site
+- open `https://tiktok-series-player-7hnfnd.freebuff.site/?k=<ACCESS_TOKEN>` once on the phone
+  or PC. The worker sets an HttpOnly cookie `tsp_auth` and the page keeps working.
 
-## run
+## worker routes
 
-```
-cd C:\Users\Nha\.cline\data\workspaces\chat\tiktok-series-player
-python server.py
-```
-
-A Chromium window opens with its own profile in `./browser_profile`. Log in to TikTok there
-once — the session sticks for later runs (cookies live in that folder).
-
-Then open http://127.0.0.1:8765/ and paste any episode link.
-
-## routes
-
-When `ACCESS_TOKEN` is set, every route except `/healthz` needs the token (see Deploy).
+Every route except `/healthz` needs `ACCESS_TOKEN`: `?k=<token>` once (sets `tsp_auth`),
+the `tsp_auth` cookie, or `Authorization: Bearer <token>`. No token or a wrong token gives
+`401 {"error":"unauthorized"}`.
 
 | route | what it does |
 |---|---|
-| `/` | player page |
-| `/healthz` | `{"ok":true}`, no auth |
-| `/api/status` | logged-in state of the resolver browser (`loggedIn`, `cookies`, `interactive`) |
-| `/api/login` | puts the browser window on tiktok.com/login and raises it (local only; hosted answers 409) |
-| `/api/cookies` | localhost only: current tiktok.com cookies as a Cookie header string, for `TIKTOK_COOKIES` |
-| `/api/resolve?url=` | link -> drama + full episode list + current episode |
-| `/api/play?id=&handle=` | episode id -> signed media url (cached 25 min) |
-| `/media?u=` | media proxy: the CDN 403s anonymous requests, so the server streams the bytes through with `requests`, the browser's cookies + tiktok Referer/Origin, Range passed through, one response capped at 64 MB |
-| `/api/episodes?id=` | cached episode list for a drama |
-| `/api/shot`, `/api/open`, `/api/fetch`, `/api/probe` | debug helpers (screenshot the resolver browser, navigate it, signed in-page fetch, range-probe a url) |
+| `GET /` | player page (static asset, gated) |
+| `GET /healthz` | `{"ok":true}`, no auth |
+| `GET /api/status` | `{loggedIn, cookies, interactive:false}`; `loggedIn` needs `sessionid` or `sid_tt` in `TIKTOK_COOKIES` |
+| `POST /api/login` | `409 {"error":"hosted mode: no window to log into; set TIKTOK_COOKIES"}` |
+| `GET /api/resolve?url=` | short link -> `/api/item/detail/` (playAddr + dramaID) -> `/api/drama/detail/` + `/api/drama/episode/item_list/` -> drama, episodes (with covers + playAddr), current episode |
+| `GET /api/play?id=&handle=` | playAddr for one episode. Uses the playAddr already in the episode list first; `/api/item/detail/` only as fallback. 25 min TTL, per item, `?force=1` bypasses the cache |
+| `GET /api/episodes?id=` | cached episode list for a dramaID |
+| `GET /media?u=` | media proxy: `fetch(playAddr)` with `Cookie`, `Referer: https://www.tiktok.com/`, `Origin: https://www.tiktok.com` and the client's `Range`; streams the body back with status, `Content-Range`, `Content-Type`, `Accept-Ranges`; one response capped at 64 MB. The `<video>` element always points at `/media`, never at TikTok |
 
-## files
+TikTok calls made by `/api/resolve` and `/api/play?id=`:
 
-- `server.py` — local HTTP server (routes above)
-- `resolver.py` — TikTok access: unsigned drama endpoints + the Playwright browser service
-- `player.html` — the player UI (single file, no dependencies)
-- `test_ui.py` — end-to-end check: pastes the link, waits for playback, jumps to the end and
-  asserts it rolls into the next episode
-- `probe/` — dev scratch: the requests that mapped TikTok's drama endpoints (not needed to run)
+- `/api/item/detail/?aid=1988&itemId=<id>&language=en&region=US&storeRegion=US`
+- `/api/drama/detail/?aid=1988&dramaID=<dramaID>&language=en&region=US&storeRegion=US`
+- `/api/drama/episode/item_list/?aid=1988&dramaID=<dramaID>&cursor=<c>&count=42&language=en&coverFormat=2`
 
-## notes
+All three carry `Cookie: <TIKTOK_COOKIES>`. The episode list items already contain
+`video.playAddr`, `video.cover` and `video.duration`, so `/api/play` for an episode in the list
+makes no extra `/api/item/detail/` call. If `/api/play` must fall back to `/api/item/detail/` and
+it fails (for example http 403), it retries once 2 s later, then answers `422` with
+`... http 403 ... wait a minute and retry`.
 
-- Logged out, TikTok still answers the drama metadata endpoints (title, description, episode
-  order, covers) but withholds the media URL — the page shows "Log in to start watching".
-- The logged-in video page sometimes answers **403** for a while (TikTok WAF after heavy
-  traffic); `/api/play` reports `http 403 ... wait a minute and retry` and the UI re-resolves
-  on its own. It clears by itself.
-- The CDN (v16-webapp-prime) 403s any request that lacks the session cookies, so `/media`
-  sits in front of it.
-- Play URLs are signed and expire; the UI re-resolves automatically on a stream error.
-- Only works for videos that carry a `dramaInfo` block (TikTok short dramas / series). Plain
-  multi-part uploads with no drama grouping have nothing to follow — that is a TikTok-side
-  limit, not a bug here.
+## secrets (production environment)
 
-## deploy
+Set in the Freebuff Sites panel → project → Settings → Secrets (environment `production`):
 
-Freebuff Sites (JS Workers) cannot run this app: it needs Python + Chromium. Use a container
-host (Fly.io config is in `fly.toml`, Dockerfile included) or a VPS.
-
-### env
-
-| env | example | what it does |
-|---|---|---|
-| `HOST` | `0.0.0.0` | bind address. With no `ACCESS_TOKEN` the server refuses to start on a non-loopback host. |
-| `PORT` | `8080` | port to listen on (host-injected). |
-| `HEADLESS` | `1` | Chromium runs with no window; `/api/login` answers `409` with `hosted mode: no window to log into; set TIKTOK_COOKIES`. |
-| `TIKTOK_COOKIES` | `sessionid=...; sid_tt=...` | TikTok login. A raw Cookie header string or a JSON list of Playwright cookies. Applied to the context before the first navigation (domain `.tiktok.com`). |
-| `ACCESS_TOKEN` | long random string | Gate for every route except `/healthz`. |
-| `BROWSER_PROFILE_DIR` | `/data/browser_profile` | Optional. Where the browser profile lives (the volume on Fly). Holds the profile only. |
+| secret | value |
+|---|---|
+| `ACCESS_TOKEN` | long random token. One is already set; its value is also saved locally in `.secrets/access_token` (gitignored). Change it in the panel at any time. |
+| `TIKTOK_COOKIES` | one line: the tiktok.com cookies as a raw `Cookie` header string, e.g. `sessionid=...; sid_tt=...; tt_csrf_token=...` |
 
 ### where TIKTOK_COOKIES comes from
 
-On your PC with the local server running and logged in:
+On the PC, with the local server running and logged in:
 
 ```
 curl -s http://127.0.0.1:8765/api/cookies
 ```
 
-It prints one line: the tiktok.com cookies as a Cookie header string. Paste that line into the
-host secret `TIKTOK_COOKIES` (nothing else in the reply). The debug routes, including
-`/api/cookies`, exist only when the server is bound to `127.0.0.1`.
+Paste that one line as the `TIKTOK_COOKIES` secret. Cookies expire: if `/api/status` answers
+`loggedIn:false` (or `/api/resolve` says `TIKTOK_COOKIES is empty`), log in again on the PC,
+refresh the secret and save.
 
-Cookies expire. If `/api/status` returns `loggedIn:false`, log in again on the PC and repeat.
+## deploy (Freebuff Sites)
 
-### access token
+`freebuff-site.json` is the manifest: entrypoint `worker/index.js`, compatibility date
+`2026-12-01`, module `worker/index.js` (ESM), static assets in `public/`.
 
-Every route except `/healthz` (and `/media` too) needs the token:
-
-- Browser / phone: open `https://<host>/?k=<ACCESS_TOKEN>` once. The server sets an HttpOnly
-  cookie `tsp_auth` and the page keeps working.
-- Scripts: send `Authorization: Bearer <ACCESS_TOKEN>`.
-- Without the token the server answers `401 {"error":"unauthorized"}`.
-- Token compare is constant-time (`hmac.compare_digest`).
-
-### option 1: Fly.io (`fly.toml` included)
-
-The config is always-on: `auto_stop_machines = "off"`, `auto_start_machines = false`,
-`min_machines_running = 1`, one `shared-cpu-1x` 1 GB machine, region `sin`, volume
-`tiktok_profile` mounted at `/data`. `fly.toml` sets `BROWSER_PROFILE_DIR =
-"/data/browser_profile"`, so the Chromium profile lives inside the `/data` volume (the volume
-holds only that profile). Change `app` in `fly.toml` to the name you create.
-
-Ordered commands:
+`public/index.html` is a copy of `player.html` (the UI source). After you edit `player.html`:
 
 ```
-fly auth login
-fly apps create <app>               # then set app = "<app>" in fly.toml
-fly volumes create tiktok_profile --region sin --size 1 --app <app>
-fly secrets set --app <app> \
-  ACCESS_TOKEN="$(openssl rand -hex 24)" \
-  TIKTOK_COOKIES="<one line from /api/cookies>"
-fly deploy --app <app>
-fly status --app <app>               # confirm 1 machine started, not stopped
+cp player.html public/index.html
+node test_worker.mjs
 ```
 
-Base URL: `https://<app>.fly.dev`.
+`test_worker.mjs` runs the worker with a mocked `fetch`: healthz, token gate, `?k=` cookie,
+status, resolve, episode-list playAddr without item/detail, fallback, 403 retry (2 s), media
+headers + Range + 206 + 64 MB cap, and checks that `public/index.html` is in sync.
 
-Docker build check (any machine with Docker):
+Site id, URLs and secret names are in `SITE.md`. `SITE.md` holds no secret values.
+Secrets live only in the Sites panel and in gitignored local files.
 
-```
-docker build -t tiktok-series-player .
-docker run --rm -p 8080:8080 \
-  -e HOST=0.0.0.0 -e PORT=8080 -e HEADLESS=1 \
-  -e ACCESS_TOKEN=testtoken -e TIKTOK_COOKIES='sessionid=...' \
-  -v tsp_data:/data tiktok-series-player
-```
+## local PC tools (not used by the hosted worker)
 
-### option 2: VPS (Ubuntu 24.04, systemd + nginx + certbot)
+The Python server (`server.py`, `resolver.py`, `requirements.txt`) and `test_ui.py` stay for
+local use on the PC (headed browser, `browser_profile/`, and the `/api/cookies` source). The
+hosted Worker does not import or need them.
 
-Needs: 1 vCPU / 1 GB RAM, always on. Replace `player.example.com` and the token.
-
-```bash
-# 1. packages
-sudo apt update
-sudo apt install -y python3.12 python3.12-venv python3-pip git nginx certbot python3-certbot-nginx curl
-
-# 2. user + code + deps
-sudo useradd --system --create-home --home-dir /opt/tiktok-series-player --shell /usr/sbin/nologin tsp
-sudo -u tsp git clone https://github.com/sobathhuthh-arch/tiktok-series-player.git /opt/tiktok-series-player
-cd /opt/tiktok-series-player
-sudo -u tsp python3 -m venv venv
-sudo -u tsp venv/bin/pip install -r requirements.txt
-# Chromium + its system libraries (root needed for apt); keep the browser in the app folder
-sudo env PLAYWRIGHT_BROWSERS_PATH=/opt/tiktok-series-player/ms-playwright \
-  /opt/tiktok-series-player/venv/bin/python -m playwright install --with-deps chromium
-sudo chown -R tsp:tsp /opt/tiktok-series-player/ms-playwright
-
-# 3. environment file (root:tsp, 640) - secrets stay here, never in git
-sudo install -d -m 750 -o root -g tsp /etc/tiktok-player
-sudo tee /etc/tiktok-player/env >/dev/null <<'EOF'
-HOST=127.0.0.1
-PORT=8765
-HEADLESS=1
-ACCESS_TOKEN=replace-with-a-long-random-token
-TIKTOK_COOKIES=replace-with-the-line-from-api-cookies
-BROWSER_PROFILE_DIR=/var/lib/tiktok-player/browser_profile
-PLAYWRIGHT_BROWSERS_PATH=/opt/tiktok-series-player/ms-playwright
-EOF
-sudo chown root:tsp /etc/tiktok-player/env
-sudo chmod 640 /etc/tiktok-player/env
-
-# 4. systemd unit
-sudo tee /etc/systemd/system/tiktok-player.service >/dev/null <<'EOF'
-[Unit]
-Description=TikTok series player
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=tsp
-Group=tsp
-WorkingDirectory=/opt/tiktok-series-player
-EnvironmentFile=/etc/tiktok-player/env
-StateDirectory=tiktok-player
-ExecStart=/opt/tiktok-series-player/venv/bin/python server.py
-Restart=always
-RestartSec=3
-NoNewPrivileges=true
-PrivateTmp=true
-
-[Install]
-WantedBy=multi-user.target
-EOF
-sudo systemctl daemon-reload
-sudo systemctl enable --now tiktok-player
-systemctl status tiktok-player --no-pager
-curl -s http://127.0.0.1:8765/healthz
-
-# 5. nginx reverse proxy (plain HTTP to the app; no websockets needed)
-sudo tee /etc/nginx/sites-available/tiktok-player >/dev/null <<'EOF'
-server {
-    listen 80;
-    listen [::]:80;
-    server_name player.example.com;
-
-    location / {
-        proxy_pass http://127.0.0.1:8765;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_buffering off;
-        proxy_request_buffering off;
-        proxy_read_timeout 300s;
-        proxy_send_timeout 300s;
-    }
-}
-EOF
-sudo ln -sf /etc/nginx/sites-available/tiktok-player /etc/nginx/sites-enabled/tiktok-player
-sudo nginx -t && sudo systemctl reload nginx
-
-# 6. TLS
-sudo certbot --nginx -d player.example.com
-```
-
-Point DNS A/AAAA for `player.example.com` at the VPS before certbot. Open ports 80 and 443.
-When `X-Forwarded-Proto` is `https`, the auth cookie is set with `Secure`.
-
-Update later:
-
-```bash
-sudo -u tsp git -C /opt/tiktok-series-player pull
-sudo -u tsp /opt/tiktok-series-player/venv/bin/pip install -r /opt/tiktok-series-player/requirements.txt
-sudo systemctl restart tiktok-player
-```
-
-### test list (run on the deployed host)
+Local run:
 
 ```
-H=https://<host>
-T=$ACCESS_TOKEN
+python server.py
+```
+
+Then open http://127.0.0.1:8765/ and log in to TikTok in the opened Chromium window once.
+
+## files
+
+- `worker/index.js` — Freebuff Sites worker (resolve, play, media, status, auth gate)
+- `public/index.html` — static player page served by the worker (copy of `player.html`)
+- `player.html` — player UI source (single file, no dependencies)
+- `freebuff-site.json` — Sites manifest
+- `test_worker.mjs` — local worker checks with mocked fetch
+- `SITE.md` — site id, URLs, secret names
+- `server.py`, `resolver.py`, `test_ui.py` — local PC server (cookie source, local playback)
+- `probe/` — dev scratch from the local browser investigation (not used by the worker)
+
+## test list (run on the deployed host)
+
+```
+H=https://tiktok-series-player-7hnfnd.freebuff.site
+T=$(cat .secrets/access_token)          # same value as the ACCESS_TOKEN secret
 
 # a
 curl -s $H/healthz
 # b
-curl -s "$H/api/status?k=$T"
+curl -s -H "Authorization: Bearer $T" $H/api/status
 # c
-curl -s "$H/api/resolve?k=$T&url=https%3A%2F%2Fvt.tiktok.com%2FZStNyHvkD%2F"
+curl -s -H "Authorization: Bearer $T" "$H/api/resolve?url=https%3A%2F%2Fvt.tiktok.com%2FZStNyHvkD%2F"
 # d
-curl -s "$H/api/play?k=$T&id=7720992272694775041&handle=bluehourtales_id"
+curl -s -H "Authorization: Bearer $T" "$H/api/play?id=7720992272694775041&handle=bluehourtales_id"
 # e  (use the url from d, url-encoded)
 curl -s -D- -o /dev/null -r 0-2000 -H "Authorization: Bearer $T" \
   "$H/media?u=<urlencoded url from d>"

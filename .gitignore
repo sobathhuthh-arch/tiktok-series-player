@@ -14,3 +14,6 @@ __pycache__/
 
 # dev scratch: the request dumps / js chunks that mapped TikTok's drama API
 probe/
+
+# site secrets / local token files - never commit
+.secrets/
